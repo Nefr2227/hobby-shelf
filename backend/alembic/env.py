@@ -5,17 +5,13 @@ from sqlalchemy import engine_from_config, pool
 
 from app.config import get_settings
 from app.database import Base
-
-# Импортируем модели, чтобы Alembic их «увидел» при autogenerate.
-# На этапе 2 моделей ещё нет — импорт появится на этапе 3:
-# from app import models  # noqa: F401
+from app import models  # noqa: F401
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Подставляем DATABASE_URL из .env
 settings = get_settings()
 config.set_main_option("sqlalchemy.url", settings.database_url)
 
