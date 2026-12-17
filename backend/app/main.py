@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
+from app.routers import auth
 
 settings = get_settings()
 
@@ -20,8 +21,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth.router)
+
 
 @app.get("/health", tags=["system"])
 def health() -> dict[str, str]:
-    """Проверка живости сервиса."""
     return {"status": "ok"}
