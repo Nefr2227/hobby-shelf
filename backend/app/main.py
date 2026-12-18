@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
-from app.routers import auth
+from app.routers import auth, collections, items
 
 settings = get_settings()
 
@@ -22,6 +22,8 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(collections.router)
+app.include_router(items.router)
 
 
 @app.get("/health", tags=["system"])
