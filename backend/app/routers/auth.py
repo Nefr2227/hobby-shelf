@@ -3,9 +3,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, require_superadmin
 from app.models import User
-from app.schemas.auth import LoginIn, RegisterIn, TokenOut, UserOut
+from app.schemas.auth import LoginIn, RegisterIn, RoleUpdate, TokenOut, UserOut
 from app.security import create_access_token, hash_password, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -15,7 +15,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 def register(payload: RegisterIn, db: Session = Depends(get_db)) -> User:
     """Регистрация нового пользователя."""
     existing = db.scalar(
-        select(User).where((User.email == payload.email) | (User.username == payload.username))
+        select(User).where(
+            (User.email == payload.email) | (User.username == payload.username)
+        )
     )
     if existing is not None:
         raise HTTPException(
@@ -27,6 +29,7 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)) -> User:
         email=payload.email,
         username=payload.username,
         password_hash=hash_password(payload.password),
+        role="user",
     )
     db.add(user)
     db.commit()
@@ -51,3 +54,37 @@ def login(payload: LoginIn, db: Session = Depends(get_db)) -> TokenOut:
 def me(current_user: User = Depends(get_current_user)) -> User:
     """Возвращает текущего пользователя (требует Bearer-токен)."""
     return current_user
+
+
+@router.get("/users", response_model=list[UserOut])
+def list_users(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_superadmin),
+):
+    """Список всех пользователей (только superadmin)."""
+    return list(db.scalars(select(User).order_by(User.id)))
+
+
+@router.patch("/users/{user_id}/role", response_model=UserOut)
+def change_role(
+    user_id: int,
+    payload: RoleUpdate,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_superadmin),
+):
+    """Сменить роль пользователя (только superadmin)."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found",
+        )
+    if user.id == current.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot change own role",
+        )
+    user.role = payload.role
+    db.commit()
+    db.refresh(user)
+    return user

@@ -5,7 +5,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, require_admin
 from app.models import Item, User
 from app.schemas.item import ItemCreate, ItemOut, ItemUpdate
 from app.services.collections import get_owned_collection
@@ -23,7 +23,7 @@ def list_items(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    get_owned_collection(db, collection_id, user)  # проверка владельца -> 403/404
+    get_owned_collection(db, collection_id, user)  
 
     query = select(Item).where(Item.collection_id == collection_id)
 
