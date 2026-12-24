@@ -13,7 +13,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterIn, db: Session = Depends(get_db)) -> User:
-    """Регистрация нового пользователя."""
+    """Регистрация нового пользователя (роль всегда user)."""
     existing = db.scalar(
         select(User).where(
             (User.email == payload.email) | (User.username == payload.username)
@@ -72,7 +72,16 @@ def change_role(
     db: Session = Depends(get_db),
     current: User = Depends(require_superadmin),
 ):
-    """Сменить роль пользователя (только superadmin)."""
+    """
+    Сменить роль пользователя (только superadmin).
+    Назначать можно только user/admin; superadmin через API не выдаётся.
+    """
+    if payload.role == "superadmin":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot assign superadmin via API",
+        )
+
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(

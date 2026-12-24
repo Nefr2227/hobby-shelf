@@ -25,5 +25,6 @@ class CollectionOut(BaseModel):
     description: str | None
     kind: str
     created_at: datetime
+    items_count: int = 0
 
     model_config = {"from_attributes": True}

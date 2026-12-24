@@ -1,11 +1,11 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_admin
+from app.dependencies import get_current_user
 from app.models import Item, User
 from app.schemas.item import ItemCreate, ItemOut, ItemUpdate
 from app.services.collections import get_owned_collection
@@ -23,7 +23,7 @@ def list_items(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    get_owned_collection(db, collection_id, user)  
+    get_owned_collection(db, collection_id, user)
 
     query = select(Item).where(Item.collection_id == collection_id)
 
@@ -45,7 +45,11 @@ def list_items(
     return list(db.scalars(query))
 
 
-@router.post("/collections/{collection_id}/items", response_model=ItemOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/collections/{collection_id}/items",
+    response_model=ItemOut,
+    status_code=status.HTTP_201_CREATED,
+)
 def create_item(
     collection_id: int,
     payload: ItemCreate,
@@ -63,14 +67,19 @@ def create_item(
 def _get_owned_item(db: Session, item_id: int, user: User) -> Item:
     item = db.get(Item, item_id)
     if item is None:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
-    get_owned_collection(db, item.collection_id, user)  # 403, если чужая коллекция
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Item not found"
+        )
+    get_owned_collection(db, item.collection_id, user)
     return item
 
 
 @router.get("/items/{item_id}", response_model=ItemOut)
-def get_item(item_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def get_item(
+    item_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     return _get_owned_item(db, item_id, user)
 
 
@@ -90,7 +99,11 @@ def update_item(
 
 
 @router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_item(item_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def delete_item(
+    item_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     item = _get_owned_item(db, item_id, user)
     db.delete(item)
     db.commit()
