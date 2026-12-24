@@ -10,7 +10,7 @@ class Settings(BaseSettings):
 
     app_name: str = "ODen API"
     env: str = "development"
-    database_url: str = "postgresql+psycopg://oden:oden@localhost:5432/oden"
+    database_url: str = "postgresql+psycopg://oden:oden@localhost:5433/oden"
 
     jwt_secret: Annotated[str, Field(min_length=32)]
     jwt_alg: Literal["HS256"] = "HS256"
