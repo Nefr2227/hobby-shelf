@@ -1,5 +1,5 @@
 import { createSlice } from '@reduxjs/toolkit'
-import { getToken, setToken, clearToken } from '../utils/token'
+import { getToken } from '../utils/token'
 
 const authSlice = createSlice({
   name: 'auth',
@@ -9,18 +9,17 @@ const authSlice = createSlice({
   },
   reducers: {
     loginSuccess: (state, action) => {
-      const { token, user } = action.payload
-      state.token = token
-      if (user) state.user = user
-      setToken(token)
+      state.token = action.payload.token
+      state.user = null
     },
     logout: (state) => {
       state.token = null
       state.user = null
-      clearToken()
     },
     setUser: (state, action) => {
-      state.user = action.payload
+      const { token, user } = action.payload
+      // Запоздалый ответ от старой сессии не должен менять нового пользователя.
+      if (state.token === token) state.user = user
     },
   },
 })

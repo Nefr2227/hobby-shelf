@@ -2,60 +2,74 @@ import os
 from collections.abc import Generator
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.orm import Session
 
-# ВАЖНО: до импорта app, чтобы engine в app.database не создался на прод-URL?
-# app.database уже создаёт engine при импорте, но мы переопределим get_db.
-from app.database import Base, get_db
+from app.config import get_settings
+from app.database import get_db
 from app.main import app
 
-TEST_DATABASE_URL = os.getenv(
-    "TEST_DATABASE_URL",
-    "postgresql+psycopg://oden:oden@localhost:5432/oden_test",
-)
 
-engine = create_engine(TEST_DATABASE_URL, future=True)
-TestingSessionLocal = sessionmaker(
-    bind=engine, autoflush=False, autocommit=False, expire_on_commit=False, class_=Session
-)
+@pytest.fixture(scope="session")
+def test_engine() -> Generator[Engine, None, None]:
+    """Используем только отдельную тестовую PostgreSQL БД с миграциями."""
+    raw_url = os.getenv("TEST_DATABASE_URL")
+    if not raw_url:
+        pytest.fail("Set TEST_DATABASE_URL (see README.md)")
 
+    url = make_url(raw_url)
+    app_url = make_url(get_settings().database_url)
+    if (
+        url.get_backend_name() != "postgresql"
+        or not (url.database or "").endswith("_test")
+        or url.database == app_url.database
+    ):
+        pytest.fail("Use a separate PostgreSQL database ending in _test")
 
-@pytest.fixture(scope="session", autouse=True)
-def _create_schema():
-    """Создаёт схему один раз на сессию тестов и чистит после."""
-    Base.metadata.drop_all(bind=engine)
-    Base.metadata.create_all(bind=engine)
-    yield
-    Base.metadata.drop_all(bind=engine)
-
-
-@pytest.fixture()
-def db_session() -> Generator[Session, None, None]:
-    """Сессия для теста. После теста откатываем изменения."""
-    connection = engine.connect()
-    transaction = connection.begin()
-    session = TestingSessionLocal(bind=connection)
+    engine = create_engine(url, pool_pre_ping=True)
     try:
-        yield session
+        # Не создаём схему из Base.metadata: проверяем именно миграции.
+        expected = set(ScriptDirectory.from_config(Config("alembic.ini")).get_heads())
+        with engine.connect() as conn:
+            actual = set(conn.scalars(text("SELECT version_num FROM alembic_version")))
+        if actual != expected:
+            pytest.fail("Apply all Alembic migrations to the test database first")
+        yield engine
     finally:
-        session.close()
-        transaction.rollback()
-        connection.close()
+        engine.dispose()
 
 
-@pytest.fixture()
-def client(db_session: Session) -> Generator[TestClient, None, None]:
-    """TestClient, который использует тестовую сессию вместо прод-сессии."""
-
-    def _override_get_db() -> Generator[Session, None, None]:
+@pytest.fixture
+def db_session(test_engine: Engine) -> Generator[Session, None, None]:
+    """Каждый тест изолирован внешней транзакцией с откатом в конце."""
+    with test_engine.connect() as conn:
+        transaction = conn.begin()
+        session = Session(
+            bind=conn,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
+        )
         try:
-            yield db_session
+            yield session
         finally:
-            pass
+            session.close()
+            if transaction.is_active:
+                transaction.rollback()
 
-    app.dependency_overrides[get_db] = _override_get_db
-    with TestClient(app) as c:
-        yield c
-    app.dependency_overrides.clear()
+
+@pytest.fixture
+def client(db_session: Session) -> Generator[TestClient, None, None]:
+    """FastAPI использует тестовую сессию вместо рабочей БД."""
+    def override_get_db() -> Generator[Session, None, None]:
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.pop(get_db, None)

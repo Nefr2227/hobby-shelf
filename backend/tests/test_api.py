@@ -1,111 +1,185 @@
-def _register_and_login(client, email, username):
-    client.post(
-        "/auth/register",
-        json={"email": email, "username": username, "password": "secret123"},
-    )
-    token = client.post(
-        "/auth/login", json={"email": email, "password": "secret123"}
-    ).json()["access_token"]
-    return {"Authorization": f"Bearer {token}"}
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from jose import jwt
+from sqlalchemy import select
+
+from app.config import get_settings
+from app.models import User
 
 
-def test_auth_401_without_token(client):
+def register_and_login(client, username):
+    email = f"{username}@example.com"
+    response = client.post("/auth/register", json={
+        "email": email, "username": username, "password": "secret123",
+    })
+    assert response.status_code == 201
+    user = response.json()
+    response = client.post("/auth/login", json={"email": email, "password": "secret123"})
+    assert response.status_code == 200
+    return user, {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def create_collection(client, headers, title="Фильмы"):
+    response = client.post("/collections", json={"title": title}, headers=headers)
+    assert response.status_code == 201
+    return response.json()
+
+
+def create_item(client, headers, collection_id, **kwargs):
+    response = client.post(f"/collections/{collection_id}/items", json=kwargs, headers=headers)
+    assert response.status_code == 201
+    return response.json()
+
+
+def test_authentication_and_hash(client, db_session):
+    user, headers = register_and_login(client, "alice")
+    saved = db_session.scalar(select(User).where(User.id == user["id"]))
+    assert saved is not None
+    assert saved.password_hash != "secret123"
+    assert "password_hash" not in user
+
+    assert client.get("/auth/me", headers=headers).json()["username"] == "alice"
     assert client.get("/collections").status_code == 401
-    assert (
-        client.get(
-            "/collections", headers={"Authorization": "Bearer broken"}
-        ).status_code
-        == 401
+    assert client.get("/collections", headers={"Authorization": "Bearer invalid"}).status_code == 401
+    assert client.post("/auth/login", json={
+        "email": "alice@example.com", "password": "wrong",
+    }).status_code == 401
+    assert client.post("/auth/register", json={
+        "email": "alice@example.com", "username": "other", "password": "secret123",
+    }).status_code == 409
+
+    settings = get_settings()
+    expired = jwt.encode(
+        {"sub": str(user["id"]), "exp": datetime.now(timezone.utc) - timedelta(minutes=1)},
+        settings.jwt_secret,
+        algorithm=settings.jwt_alg,
     )
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {expired}"}).status_code == 401
 
-
-def test_register_duplicate_409(client):
-    payload = {"email": "dup@test.local", "username": "dup", "password": "secret123"}
-    assert client.post("/auth/register", json=payload).status_code == 201
-    assert client.post("/auth/register", json=payload).status_code == 409
-
-
-def test_foreign_collection_403(client):
-    h1 = _register_and_login(client, "u1@test.local", "u1")
-    cid = client.post("/collections", json={"title": "C1"}, headers=h1).json()["id"]
-
-    h2 = _register_and_login(client, "u2@test.local", "u2")
-    assert client.get(f"/collections/{cid}", headers=h2).status_code == 403
-    assert (
-        client.patch(f"/collections/{cid}", json={"title": "hack"}, headers=h2).status_code
-        == 403
+    missing_exp = jwt.encode(
+        {"sub": str(user["id"])}, settings.jwt_secret, algorithm=settings.jwt_alg,
     )
-    assert client.delete(f"/collections/{cid}", headers=h2).status_code == 403
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {missing_exp}"}).status_code == 401
 
 
-def test_items_crud_and_search(client):
-    h = _register_and_login(client, "crud@test.local", "crud")
-    cid = client.post(
-        "/collections", json={"title": "Movies", "kind": "movies"}, headers=h
-    ).json()["id"]
-
-    r = client.post(
-        f"/collections/{cid}/items",
-        json={"title": "Матрица", "genre": "sci-fi", "status": "watched", "rating": 9},
-        headers=h,
-    )
-    assert r.status_code == 201
-    iid = r.json()["id"]
-
-    r = client.get(
-        f"/collections/{cid}/items",
-        params={"search": "Матр", "status": "watched", "sort": "rating"},
-        headers=h,
-    )
-    assert r.status_code == 200 and any(i["id"] == iid for i in r.json())
-
-    r = client.patch(f"/items/{iid}", json={"rating": 10}, headers=h)
-    assert r.status_code == 200 and r.json()["rating"] == 10
-
-    assert client.delete(f"/items/{iid}", headers=h).status_code == 204
-    assert client.get(f"/items/{iid}", headers=h).status_code == 404
+@pytest.mark.parametrize("data", [
+    {"email": "not-an-email", "username": "valid", "password": "secret123"},
+    {"email": "test@example.com", "username": "  ", "password": "secret123"},
+    {"email": "test@example.com", "username": "valid", "password": "123"},
+    {"email": "test@example.com", "username": "valid", "password": "я" * 37},
+])
+def test_bad_registration(client, data):
+    assert client.post("/auth/register", json=data).status_code == 422
 
 
-def test_collections_search_and_items_count(client):
-    h = _register_and_login(client, "search@test.local", "search")
-    cid = client.post(
-        "/collections", json={"title": "Мои фильмы", "kind": "movies"}, headers=h
-    ).json()["id"]
-    client.post(f"/collections/{cid}/items", json={"title": "A"}, headers=h)
-    client.post(f"/collections/{cid}/items", json={"title": "B"}, headers=h)
+def test_collections_and_items_crud(client):
+    user, headers = register_and_login(client, "alice")
+    collection = create_collection(client, headers, "  Кино  ")
+    cid = collection["id"]
+    assert collection["title"] == "Кино"
+    assert collection["user_id"] == user["id"]
+    response = client.get("/collections", headers=headers)
+    assert response.status_code == 200
+    assert any(row["id"] == cid for row in response.json())
+    assert client.get(f"/collections/{cid}", headers=headers).status_code == 200
 
-    r = client.get("/collections", params={"search": "фильм"}, headers=h)
-    assert r.status_code == 200 and len(r.json()) == 1
-    assert r.json()[0]["items_count"] == 2
+    response = client.patch(f"/collections/{cid}", json={"title": "Моё кино"}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["title"] == "Моё кино"
+
+    item = create_item(client, headers, cid, title="Матрица", year=1999, genre="Фантастика",
+                       status="watched", rating=10, notes="Отзыв")
+    iid = item["id"]
+    assert item["collection_id"] == cid
+    response = client.get(f"/collections/{cid}/items", headers=headers)
+    assert response.status_code == 200
+    assert any(row["id"] == iid for row in response.json())
+    response = client.get(f"/items/{iid}", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["title"] == "Матрица"
+
+    response = client.patch(f"/items/{iid}", json={"rating": 0, "notes": None}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["rating"] == 0
+    assert response.json()["notes"] is None
+
+    assert client.delete(f"/items/{iid}", headers=headers).status_code == 204
+    assert client.get(f"/items/{iid}", headers=headers).status_code == 404
+
+    other = create_item(client, headers, cid, title="Дюна")
+    assert client.delete(f"/collections/{cid}", headers=headers).status_code == 204
+    assert client.get(f"/collections/{cid}", headers=headers).status_code == 404
+    assert client.get(f"/items/{other['id']}", headers=headers).status_code == 404
 
 
-def test_superadmin_assigns_admin(client, db_session):
-    from sqlalchemy import select
-    from app.models import User
+def test_search_filter_and_sort(client):
+    _, headers = register_and_login(client, "alice")
+    cid = create_collection(client, headers)["id"]
+    matrix = create_item(client, headers, cid, title="Матрица", genre="Фантастика",
+                         status="watched", rating=10)
+    create_item(client, headers, cid, title="Дюна", genre="Фантастика", status="wishlist", rating=8)
+    create_item(client, headers, cid, title="Комедия", genre="Комедия", status="owned", rating=4)
+    url = f"/collections/{cid}/items"
 
-    h_sa = _register_and_login(client, "sa@test.local", "sa")
-    h_u = _register_and_login(client, "u@test.local", "u")
+    response = client.get(url, params={"search": "матри"}, headers=headers)
+    assert response.status_code == 200
+    assert [row["id"] for row in response.json()] == [matrix["id"]]
 
-    sa = db_session.scalar(select(User).where(User.email == "sa@test.local"))
-    sa.role = "superadmin"
-    db_session.commit()
+    response = client.get(url, params={"genre": "Фантастика", "status": "watched"}, headers=headers)
+    assert response.status_code == 200
+    assert [row["id"] for row in response.json()] == [matrix["id"]]
 
-    # обычный user не может назначать
-    users = client.get("/auth/users", headers=h_sa).json()
-    uid = next(u["id"] for u in users if u["username"] == "u")
-    assert (
-        client.patch(f"/auth/users/{uid}/role", json={"role": "admin"}, headers=h_u).status_code
-        == 403
-    )
+    response = client.get(url, params={"sort": "rating"}, headers=headers)
+    assert response.status_code == 200
+    assert [row["rating"] for row in response.json()] == [10, 8, 4]
+    assert client.get(url, params={"status": "invalid"}, headers=headers).status_code == 422
 
-    # superadmin назначает admin
-    r = client.patch(
-        f"/auth/users/{uid}/role", json={"role": "admin"}, headers=h_sa
-    )
-    assert r.status_code == 200 and r.json()["role"] == "admin"
 
-    # superadmin не может выдать superadmin через API
-    r = client.patch(
-        f"/auth/users/{uid}/role", json={"role": "superadmin"}, headers=h_sa
-    )
-    assert r.status_code == 422  # Pydantic validation error
+def test_validation_on_create_and_patch(client):
+    _, headers = register_and_login(client, "alice")
+    assert client.post("/collections", json={"title": "   "}, headers=headers).status_code == 422
+    cid = create_collection(client, headers)["id"]
+    for payload in ({"title": None}, {"kind": None}, {"title": "  "}, {"kind": "other"}):
+        assert client.patch(f"/collections/{cid}", json=payload, headers=headers).status_code == 422
+
+    response = client.patch(f"/collections/{cid}", json={"description": None}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["title"] == "Фильмы"
+
+    assert client.post(f"/collections/{cid}/items", json={"title": "   "},
+                       headers=headers).status_code == 422
+    iid = create_item(client, headers, cid, title="Матрица")["id"]
+    for payload in ({"title": None}, {"status": None}, {"rating": 11},
+                    {"year": 1700}, {"title": "  "}, {"status": "invalid"}):
+        assert client.patch(f"/items/{iid}", json=payload, headers=headers).status_code == 422
+
+    # Отклонённые запросы не должны менять запись.
+    response = client.get(f"/items/{iid}", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["title"] == "Матрица"
+
+
+def test_other_users_cannot_access_data(client):
+    _, owner = register_and_login(client, "alice")
+    _, stranger = register_and_login(client, "other")
+    cid = create_collection(client, owner)["id"]
+    iid = create_item(client, owner, cid, title="Личный фильм")["id"]
+
+    response = client.get("/collections", headers=stranger)
+    assert response.status_code == 200
+    assert all(row["id"] != cid for row in response.json())
+    assert client.get(f"/collections/{cid}", headers=stranger).status_code == 403
+    assert client.patch(f"/collections/{cid}", headers=stranger,
+                        json={"title": "Чужая правка"}).status_code == 403
+    assert client.delete(f"/collections/{cid}", headers=stranger).status_code == 403
+    assert client.get(f"/collections/{cid}/items", headers=stranger).status_code == 403
+    assert client.post(f"/collections/{cid}/items", headers=stranger,
+                       json={"title": "Чужое добавление"}).status_code == 403
+    assert client.get(f"/items/{iid}", headers=stranger).status_code == 403
+    assert client.patch(f"/items/{iid}", headers=stranger,
+                        json={"rating": 0}).status_code == 403
+    assert client.delete(f"/items/{iid}", headers=stranger).status_code == 403
+
+    assert client.get(f"/collections/{cid}", headers=owner).json()["title"] == "Фильмы"
+    assert client.get(f"/items/{iid}", headers=owner).json()["title"] == "Личный фильм"

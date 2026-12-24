@@ -36,7 +36,8 @@ export const collectionsApi = createApi({
         url: `/collections/${id}`,
         method: 'DELETE',
       }),
-      invalidatesTags: ['Collection'],
+      // Вместе с коллекцией сервер удаляет её элементы.
+      invalidatesTags: ['Collection', 'Item'],
     }),
 
     // --- Элементы ---
@@ -50,6 +51,10 @@ export const collectionsApi = createApi({
         const qs = params.toString()
         return `/collections/${collectionId}/items${qs ? `?${qs}` : ''}`
       },
+      providesTags: ['Item'],
+    }),
+    getItem: builder.query({
+      query: (id) => `/items/${id}`,
       providesTags: ['Item'],
     }),
     createItem: builder.mutation({
@@ -85,6 +90,7 @@ export const {
   useUpdateCollectionMutation,
   useDeleteCollectionMutation,
   useGetItemsQuery,
+  useGetItemQuery,
   useCreateItemMutation,
   useUpdateItemMutation,
   useDeleteItemMutation,

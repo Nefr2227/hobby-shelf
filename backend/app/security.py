@@ -30,10 +30,16 @@ def create_access_token(user_id: int) -> str:
 def decode_access_token(token: str) -> int | None:
     """Возвращает user_id из токена или None, если токен невалиден/истёк."""
     try:
-        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_alg])
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[settings.jwt_alg],
+            options={"require_exp": True, "require_sub": True},
+        )
         sub = payload.get("sub")
         if sub is None:
             return None
-        return int(sub)
+        user_id = int(sub)
+        return user_id if user_id > 0 else None
     except (JWTError, ValueError, TypeError):
         return None
