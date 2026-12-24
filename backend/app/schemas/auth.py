@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, EmailStr, Field
 
 Role = Literal["user", "admin", "superadmin"]
+AssignableRole = Literal["user", "admin"]
 
 
 class RegisterIn(BaseModel):
@@ -31,4 +32,4 @@ class TokenOut(BaseModel):
 
 
 class RoleUpdate(BaseModel):
-    role: Role
+    role: AssignableRole
