@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -13,7 +14,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterIn, db: Session = Depends(get_db)) -> User:
-    """Регистрация нового пользователя (роль всегда user)."""
+    """Регистрация нового пользователя."""
     existing = db.scalar(
         select(User).where(
             (User.email == payload.email) | (User.username == payload.username)
@@ -32,7 +33,18 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)) -> User:
         role="user",
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        # Защита от одновременных запросов с одинаковыми email/username.
+        # PostgreSQL SQLSTATE 23505 означает нарушение уникальности.
+        if getattr(exc.orig, "sqlstate", None) == "23505":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email or username already taken",
+            ) from exc
+        raise
     db.refresh(user)
     return user
 
@@ -72,16 +84,7 @@ def change_role(
     db: Session = Depends(get_db),
     current: User = Depends(require_superadmin),
 ):
-    """
-    Сменить роль пользователя (только superadmin).
-    Назначать можно только user/admin; superadmin через API не выдаётся.
-    """
-    if payload.role == "superadmin":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cannot assign superadmin via API",
-        )
-
+    """Сменить роль пользователя (только superadmin)."""
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(

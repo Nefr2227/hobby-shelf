@@ -1,36 +1,63 @@
-def test_role_management(client, db_session):
-    client.post("/auth/register", json={
-        "email": "sa@test.local", "username": "sa", "password": "secret123"
-    })
-    client.post("/auth/register", json={
-        "email": "u@test.local", "username": "user1", "password": "secret123"
-    })
+from sqlalchemy import select
 
-    from sqlalchemy import select
-    from app.models import User
-    sa = db_session.scalar(select(User).where(User.email == "sa@test.local"))
-    sa.role = "superadmin"
+from app.models import User
+
+
+def test_role_management(client, db_session):
+    response = client.post("/auth/register", json={
+        "email": "superadmin@example.com",
+        "username": "superadmin",
+        "password": "secret123",
+    })
+    assert response.status_code == 201
+    response = client.post("/auth/register", json={
+        "email": "user1@example.com",
+        "username": "user1",
+        "password": "secret123",
+    })
+    assert response.status_code == 201
+
+    admin = db_session.scalar(select(User).where(User.email == "superadmin@example.com"))
+    assert admin is not None
+    admin.role = "superadmin"
     db_session.commit()
 
-    sa_token = client.post("/auth/login", json={
-        "email": "sa@test.local", "password": "secret123"
-    }).json()["access_token"]
-    u_token = client.post("/auth/login", json={
-        "email": "u@test.local", "password": "secret123"
-    }).json()["access_token"]
+    response = client.post("/auth/login", json={
+        "email": "superadmin@example.com", "password": "secret123"
+    })
+    assert response.status_code == 200
+    admin_headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
 
-    sa_headers = {"Authorization": f"Bearer {sa_token}"}
-    u_headers = {"Authorization": f"Bearer {u_token}"}
+    response = client.post("/auth/login", json={
+        "email": "user1@example.com", "password": "secret123"
+    })
+    assert response.status_code == 200
+    user_headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
 
-    assert client.get("/auth/users", headers=u_headers).status_code == 403
+    assert client.get("/auth/users", headers=user_headers).status_code == 403
+    response = client.get("/auth/users", headers=admin_headers)
+    assert response.status_code == 200
 
-    r = client.get("/auth/users", headers=sa_headers)
-    assert r.status_code == 200 and len(r.json()) >= 2
+    user_id = next(u["id"] for u in response.json() if u["username"] == "user1")
+    response = client.patch(
+        f"/auth/users/{user_id}/role",
+        json={"role": "admin"},
+        headers=admin_headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["role"] == "admin"
 
-    user1_id = next(u["id"] for u in r.json() if u["username"] == "user1")
-    r = client.patch(f"/auth/users/{user1_id}/role", json={"role": "admin"}, headers=sa_headers)
-    assert r.status_code == 200 and r.json()["role"] == "admin"
+    # Изменённая роль считывается из БД, даже со старым действующим JWT.
+    response = client.get("/auth/me", headers=user_headers)
+    assert response.status_code == 200
+    assert response.json()["role"] == "admin"
 
-    cid = client.post("/collections", json={"title": "C"}, headers=u_headers).json()["id"]
-    r = client.post(f"/collections/{cid}/items", json={"title": "Матрица"}, headers=u_headers)
-    assert r.status_code == 201
+    response = client.post("/collections", json={"title": "C"}, headers=user_headers)
+    assert response.status_code == 201
+    collection_id = response.json()["id"]
+    response = client.post(
+        f"/collections/{collection_id}/items",
+        json={"title": "Матрица"},
+        headers=user_headers,
+    )
+    assert response.status_code == 201

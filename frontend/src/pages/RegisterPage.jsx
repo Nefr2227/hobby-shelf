@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { validateRegister } from '../utils/validation'
+import { getApiError } from '../utils/apiErrors'
 import { useRegisterMutation } from '../api/authApi'
 
 export default function RegisterPage() {
@@ -15,18 +17,6 @@ export default function RegisterPage() {
   const [errors, setErrors] = useState({})
   const [apiError, setApiError] = useState('')
 
-  const validate = () => {
-    const next = {}
-    if (!form.email.trim()) next.email = 'Введите email'
-    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) next.email = 'Некорректный email'
-    if (!form.username.trim()) next.username = 'Введите имя пользователя'
-    else if (form.username.length < 3) next.username = 'Минимум 3 символа'
-    if (!form.password) next.password = 'Введите пароль'
-    else if (form.password.length < 6) next.password = 'Минимум 6 символов'
-    if (form.confirm !== form.password) next.confirm = 'Пароли не совпадают'
-    return next
-  }
-
   const handleChange = (e) => {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }))
     setErrors((prev) => ({ ...prev, [e.target.name]: undefined }))
@@ -35,7 +25,7 @@ export default function RegisterPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    const validation = validate()
+    const validation = validateRegister(form)
     if (Object.keys(validation).length > 0) {
       setErrors(validation)
       return
@@ -43,22 +33,13 @@ export default function RegisterPage() {
 
     try {
       await register({
-        email: form.email,
-        username: form.username,
+        email: form.email.trim(),
+        username: form.username.trim(),
         password: form.password,
       }).unwrap()
       navigate('/login')
     } catch (err) {
-      const detail = err?.data?.detail
-      if (typeof detail === 'string') {
-        setApiError(
-          detail === 'Email or username already taken'
-            ? 'Email или имя пользователя уже заняты'
-            : detail
-        )
-      } else {
-        setApiError('Не удалось зарегистрироваться. Проверьте данные.')
-      }
+      setApiError(getApiError(err, 'Не удалось зарегистрироваться. Проверьте данные.'))
     }
   }
 
@@ -118,7 +99,7 @@ export default function RegisterPage() {
           {errors.confirm && <span className="field-error">{errors.confirm}</span>}
         </label>
 
-        {apiError && <p className="api-error">{apiError}</p>}
+        {apiError && <p className="api-error" role="alert">{apiError}</p>}
 
         <button type="submit" className="btn-primary" disabled={isLoading}>
           {isLoading ? 'Регистрация…' : 'Создать аккаунт'}
