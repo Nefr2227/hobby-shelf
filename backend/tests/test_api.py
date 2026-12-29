@@ -183,3 +183,116 @@ def test_other_users_cannot_access_data(client):
 
     assert client.get(f"/collections/{cid}", headers=owner).json()["title"] == "Фильмы"
     assert client.get(f"/items/{iid}", headers=owner).json()["title"] == "Личный фильм"
+
+
+def test_favorites_crud_and_user_isolation(client):
+    _, owner = register_and_login(client, "favorite_owner")
+    _, stranger = register_and_login(client, "favorite_stranger")
+    collection_id = create_collection(client, owner, "Мои фильмы")["id"]
+    item = create_item(client, owner, collection_id, title="Интерстеллар")
+    item_id = item["id"]
+
+    assert item["is_favorite"] is False
+    response = client.patch(
+        f"/items/{item_id}", json={"is_favorite": True}, headers=owner
+    )
+    assert response.status_code == 200
+    assert response.json()["is_favorite"] is True
+
+    response = client.get("/items/favorites", headers=owner)
+    assert response.status_code == 200
+    assert [row["id"] for row in response.json()] == [item_id]
+
+    response = client.get("/collections/{}/items".format(collection_id),
+                          params={"is_favorite": "true"}, headers=owner)
+    assert response.status_code == 200
+    assert [row["id"] for row in response.json()] == [item_id]
+
+    assert client.get("/items/favorites", headers=stranger).json() == []
+    assert client.patch(
+        f"/items/{item_id}", json={"is_favorite": False}, headers=stranger
+    ).status_code == 403
+
+    response = client.patch(
+        f"/items/{item_id}", json={"is_favorite": False}, headers=owner
+    )
+    assert response.status_code == 200
+    assert response.json()["is_favorite"] is False
+    assert client.get("/items/favorites", headers=owner).json() == []
+
+
+def test_profile_update_and_role_protection(client):
+    user, headers = register_and_login(client, "profile_user")
+
+    response = client.patch(
+        "/auth/me", json={"username": "renamed_user"}, headers=headers
+    )
+    assert response.status_code == 200
+    assert response.json()["username"] == "renamed_user"
+    assert response.json()["role"] == "user"
+
+    response = client.patch(
+        "/auth/me", json={"email": "renamed@example.com"}, headers=headers
+    )
+    assert response.status_code == 200
+    assert response.json()["email"] == "renamed@example.com"
+
+    assert client.patch("/auth/me", json={"email": "bad-email"}, headers=headers).status_code == 422
+    assert client.patch("/auth/me", json={"username": "taken"}, headers=headers).status_code == 200
+
+    # Поле role не входит в разрешённую схему профиля.
+    assert client.patch("/auth/me", json={"role": "superadmin"}, headers=headers).status_code == 422
+    assert client.patch("/auth/me", json={}, headers=headers).status_code == 422
+    assert client.patch("/auth/me", json={"username": None}, headers=headers).status_code == 422
+    assert client.patch("/auth/me", json={"username": "x"}, headers=headers).status_code == 422
+    assert client.patch("/auth/me", json={"username": "another"}).status_code == 401
+
+    me_response = client.get("/auth/me", headers=headers)
+    assert me_response.status_code == 200
+    assert me_response.json()["id"] == user["id"]
+    assert me_response.json()["role"] == "user"
+
+
+def test_profile_duplicate_email_and_username(client):
+    _, first = register_and_login(client, "profile_first")
+    _, second = register_and_login(client, "profile_second")
+
+    assert client.patch(
+        "/auth/me", json={"email": "profile_second@example.com"}, headers=first
+    ).status_code == 409
+    assert client.patch(
+        "/auth/me", json={"username": "profile_second"}, headers=first
+    ).status_code == 409
+    assert client.get("/auth/me", headers=first).json()["username"] == "profile_first"
+    assert client.get("/auth/me", headers=second).json()["username"] == "profile_second"
+
+
+def test_password_change(client):
+    email = "password_user@example.com"
+    password = "secret123"
+    register = client.post("/auth/register", json={
+        "email": email, "username": "password_user", "password": password,
+    })
+    assert register.status_code == 201
+    login = client.post("/auth/login", json={"email": email, "password": password})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    assert client.patch("/auth/password", json={
+        "current_password": "wrongpass", "new_password": "newsecret123",
+    }, headers=headers).status_code == 400
+
+    assert client.patch("/auth/password", json={
+        "current_password": password, "new_password": "short",
+    }, headers=headers).status_code == 422
+
+    response = client.patch("/auth/password", json={
+        "current_password": password, "new_password": "newsecret123",
+    }, headers=headers)
+    assert response.status_code == 200
+
+    assert client.post("/auth/login", json={"email": email, "password": password}).status_code == 401
+    assert client.post("/auth/login", json={"email": email, "password": "newsecret123"}).status_code == 200
+    assert client.patch("/auth/password", json={
+        "current_password": "newsecret123", "new_password": "newsecret123",
+    }, headers=headers).status_code == 422
